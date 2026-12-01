@@ -1,4 +1,5 @@
 from collections import Counter
+from pre_tokenizer import pre_tokenize
 # --------------------------------------------------
 # 1. Training corpus
 # --------------------------------------------------
@@ -50,8 +51,12 @@ def train_bpe(corpus,num_merges):
     sequences = []
 
     for word,frequency in corpus.items():
-        byte_ids = list(word.encode("utf-8"))
-        sequences.append((byte_ids,frequency))
+
+        pieces = pre_tokenize(word)
+
+        for piece in pieces:
+            byte_ids = list(piece.encode("utf-8"))
+            sequences.append((byte_ids,frequency))
 
     print("corpus:", corpus)
     print("\nSequences:", sequences,"\n")

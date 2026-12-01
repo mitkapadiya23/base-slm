@@ -1,6 +1,7 @@
 from bpe_trainer import train_bpe,merge_pair
 import json
 from pathlib import Path
+from pre_tokenizer import pre_tokenize
 
 class BPETokenizer:
         def __init__(self, vocabulary, merge_rules):
@@ -8,15 +9,20 @@ class BPETokenizer:
                 self.merge_rules = merge_rules
 
         def encode(self,text):
-            tokens = list(text.encode("utf-8"))
+            final_tokens = []
+            pieces = pre_tokenize(text)
 
-            for left,right,new_id in self.merge_rules:
-                   tokens = merge_pair(
-                          [(tokens,1)],
-                          (left,right),
-                          new_id
-                   )[0][0]
-            return tokens
+            for piece in pieces:
+                tokens = list(piece.encode("utf-8"))
+
+                for left,right,new_id in self.merge_rules:
+                    tokens = merge_pair(
+                            [(tokens,1)],
+                            (left,right),
+                            new_id
+                    )[0][0]
+                    final_tokens.append(tokens)
+            return final_tokens
 
         def decode(self,token_ids):
             output_bytes = bytearray()
