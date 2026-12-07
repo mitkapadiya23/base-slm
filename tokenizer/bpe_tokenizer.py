@@ -9,6 +9,10 @@ class BPETokenizer:
                 self.vocabulary = vocabulary
                 self.merge_rules = merge_rules
 
+                self.merge_ranks = {
+                    (left,right):(rank,new_id) for rank,(left,right,new_id) in enumerate(self.merge_rules)
+                }
+
                 if special_tokens is None:
                     new_id = max(vocabulary.keys())+1
 
@@ -24,34 +28,74 @@ class BPETokenizer:
                         token_id:token for token,token_id in special_tokens.items()
                 }
 
+                
 
-        def encode(self,text):
+
+        def encode(self,text,allowed_special=None):
             final_tokens = []
             # pieces = pre_tokenize(text)
 
+            if allowed_special is None:
+                allowed_special = set()
+
+            unknown_tokens = allowed_special - set(self.special_tokens.keys())
+
+            if unknown_tokens:
+                print(unknown_tokens)
+                raise ValueError(f"Unknown special tokens: {unknown_tokens}")
+
             special_pattern = "|".join(
-                 re.escape(token) for token in sorted(self.special_tokens.keys(),key=len,reverse=True)
+                 re.escape(token) for token in sorted(allowed_special,key=len,reverse=True)
             )
 
-            pieces = re.split(f"({special_pattern})",text)
+            if special_pattern:
+                pieces = re.split(
+                    f"{special_pattern}",text
+                )
+            else:
+                pieces = [text]
 
             for piece in pieces:
                 if not piece:
                     continue
 
-                if piece in self.special_tokens:
+                if piece in allowed_special:
                      final_tokens.append(self.special_tokens[piece])
                      continue
 
                 for pre_token in pre_tokenize(piece):
                     tokens = list(pre_token.encode("utf-8"))
 
-                    for left,right,new_id in self.merge_rules:
+                    while len(tokens)>=2:
+
+                        best_rank = None
+                        best_pair = None
+                        best_new_id = None
+
+                        for i in range(len(tokens)-1):
+
+                            pair = (
+                                tokens[i],tokens[i+1]
+                            )
+
+                            if pair in self.merge_ranks:
+
+                                (rank,new_id) = self.merge_ranks[pair]
+
+                                if best_rank is None or rank<best_rank:
+                                    best_pair = pair
+                                    best_rank = rank
+                                    best_new_id = new_id
+
+                        if best_pair is None:
+                            break
+                        
                         tokens = merge_pair(
                                 [(tokens,1)],
-                                (left,right),
-                                new_id
+                                best_pair,
+                                best_new_id
                         )[0][0]
+
                     final_tokens.extend(tokens)
             return final_tokens
 
@@ -60,6 +104,9 @@ class BPETokenizer:
             output_bytes = bytearray()
 
             for token_id in token_ids:
+
+                if(token_id not in self.vocabulary and token_id not in self.special_tokens_by_id):
+                    raise ValueError(f"Unknown token id: {token_id}")
 
                 if  token_id in self.special_tokens_by_id:
                     if output_bytes:
@@ -82,11 +129,19 @@ class BPETokenizer:
 
         def save(self,path):
             data = {
+                "version":'1.0',
+                "type": "byte_level_bpe",
+
                 "vocabulary":{
                     str(token_id):token_bytes.hex() for token_id,token_bytes in self.vocabulary.items()
                 },
-                "merge_rules": self.merge_rules,
-                "special_tokens":self.special_tokens
+                "merge_rules": [list(rule) for rule in self.merge_rules],
+                "special_tokens":self.special_tokens,
+                "config": {
+                    "pre_tokenizer": "gpt2_style",
+                    "normalization": "none",
+                    "encoding": "utf-8"
+                }
             }
 
             path = Path(path)
@@ -104,6 +159,12 @@ class BPETokenizer:
         def load(cls,path):
             with open(path,"r",encoding="utf-8") as file:
                 data = json.load(file)
+
+            if data['version'] != '1.0':
+                raise ValueError("Unsupported tokenizer version")
+
+            if data['type'] != 'byte_level_bpe':
+                raise ValueError("Unsupported tokenizer type")
 
             special_tokens = {
                 token:int(token_id) for token,token_id in data["special_tokens"].items()
@@ -129,7 +190,7 @@ if __name__ == "__main__":
         "abac":1
     }
 
-    vocabulary,merge_rules = train_bpe(corpus,num_merges=5)
+    vocabulary,merge_rules = train_bpe(corpus,5,1)
 
     tokenizer = BPETokenizer(vocabulary,merge_rules,None)
 
@@ -176,7 +237,7 @@ if __name__ == "__main__":
     )
 
      # Test Unicode.
-    unicode_text = "Hello world"
+    unicode_text = "I'm learning AI in 2026!"
 
     unicode_ids = trained_tokenizer.encode(unicode_text)
 
@@ -188,8 +249,128 @@ if __name__ == "__main__":
         trained_tokenizer.decode(unicode_ids) == unicode_text
     )
 
+    test_cases = [
+        "abab",
+        "abc",
+        "Hello world",
+        "Hello 😊",
+        "Hello\nworld",
+        "café",
+        "<|bos|>abab<|eos|>"
+    ]
 
+    print("\n")
+    for text in test_cases:
+        token_ids = tokenizer.encode(text)
+        decoded = tokenizer.decode(token_ids)
 
+        print("Original:", repr(text))
+        print("Token IDs:", token_ids)
+        print("Decoded:", repr(decoded))
+        print("Passed:", text == decoded)
+        print("-" * 40)
+
+    # Save the tokenizer
+    tokenizer.save("tokenizer.json")
+
+    # Load it into a new instance
+    loaded_tokenizer = BPETokenizer.load("tokenizer.json")
+
+    test_text = "Hello 😊 abab <|bos|>"
+
+    before = tokenizer.encode(test_text)
+    after = loaded_tokenizer.encode(test_text)
+
+    print("Before:", before)
+    print("After: ", after)
+    print("Same IDs:", before == after)
+
+    print("Decoded:", loaded_tokenizer.decode(after))
+
+    # 1. Ordinary text containing special-token spelling
+    text = "Hello <|bos|>"
+
+    ids = tokenizer.encode(text)
+    print("Ordinary:", ids)
+    print("Decoded:", tokenizer.decode(ids))
+
+    # 2. Explicitly allowed special token
+    ids = tokenizer.encode(
+        text,
+        allowed_special={"<|bos|>"}
+    )
+
+    print("Special:", ids)
+    print("Decoded:", tokenizer.decode(ids))
+
+    # 3. Unknown special token should raise ValueError
+    try:
+        tokenizer.encode(
+            "Hello",
+            allowed_special={"<|unknown|>"}
+        )
+    except ValueError as error:
+        print("Validation:", error)
+
+    # 4. Unicode exact round-trip
+    for text in ["é", "e\u0301", "😊", "café", "cafe"]:
+        ids = tokenizer.encode(text)
+        decoded = tokenizer.decode(ids)
+
+        print(repr(text), "=>", repr(decoded), text == decoded)
                
 
-                
+    # Normal text
+    text = "Hello 😊 café"
+    ids = tokenizer.encode(text)
+
+    print("\nRound trip:", tokenizer.decode(ids) == text)
+
+    # Special tokens
+    text = "<|bos|>Hello<|eos|>"
+
+    ids = tokenizer.encode(
+        text,
+        allowed_special={"<|bos|>", "<|eos|>"}
+    )
+
+    print("Special round trip:", tokenizer.decode(ids) == text)
+
+    # Invalid token ID
+    try:
+        tokenizer.decode([999999])
+    except ValueError as error:
+        print("Invalid ID:", error)
+
+    # Invalid UTF-8 sequence
+    try:
+        tokenizer.decode([240])
+    except UnicodeDecodeError as error:
+        print("Invalid UTF-8:", type(error).__name__)
+
+    # Save the tokenizer in the new format.
+    tokenizer.save("tokenizer.json")
+
+    # Load it again.
+    loaded_tokenizer = BPETokenizer.load("tokenizer.json")
+
+    text = "Hello 😊 café"
+
+    original_ids = tokenizer.encode(text)
+    loaded_ids = loaded_tokenizer.encode(text)
+
+    print("Same IDs:", original_ids == loaded_ids)
+    print("Same decoded text:", loaded_tokenizer.decode(loaded_ids) == text)
+
+    # Inspect metadata.
+    with open("tokenizer.json", "r", encoding="utf-8") as file:
+        data = json.load(file)
+
+    print("Version:", data["version"])
+    print("Type:", data["type"])
+    print("Config:", data["config"])
+
+    try:
+        BPETokenizer.load("tokenizer.json")
+    except ValueError as error:
+        print(error)

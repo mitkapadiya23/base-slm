@@ -47,13 +47,15 @@ def merge_pair(sequences,pair,new_token_id):
 # print(sequences)
 
 
-def train_bpe(corpus,num_merges):
+def train_bpe(corpus,num_merges,min_frequency=2,target_vocab_size=None):
     sequences = []
+    vocabulary = {
+        i:bytes([i]) for i in range(256)
+    }
+    merge_rules = []
 
     for word,frequency in corpus.items():
-
         pieces = pre_tokenize(word)
-
         for piece in pieces:
             byte_ids = list(piece.encode("utf-8"))
             sequences.append((byte_ids,frequency))
@@ -61,19 +63,24 @@ def train_bpe(corpus,num_merges):
     print("corpus:", corpus)
     print("\nSequences:", sequences,"\n")
 
-    vocabulary = {
-        i:bytes([i]) for i in range(256)
-    }
-
-    merge_rules = []
 
     for step in range(num_merges):
+
+        if(target_vocab_size is not None and len(vocabulary)>=target_vocab_size):
+            print("Target vocabulary size reached")
+            break
+
         pair_counts = count_pairs(sequences)
 
         if not pair_counts:
+            print("No more pairs are available.")
             break
 
-        best_pair = max(pair_counts,key=pair_counts.get)
+        best_pair,best_frequency = max(pair_counts.items(),key=lambda item:(item[1],-item[0][0],-item[0][1]))
+
+        if best_frequency<min_frequency:
+            print("Minimum pair frequency is not reached")
+            break
 
         new_token_id = len(vocabulary)
 
